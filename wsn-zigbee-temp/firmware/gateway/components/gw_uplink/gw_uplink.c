@@ -19,6 +19,7 @@ static const char *TAG = "gw_uplink";
 #define MAX_BATCH_EVENTS    16
 #define MAX_BATCH_PINGS     16
 #define MAX_BATCH_ACKS      16
+#define MAX_BATCH_OTA        8
 #define HTTP_RX_BUF_CAP     4096
 
 static gw_uplink_cfg_t s_cfg;
@@ -58,12 +59,14 @@ static void perform_sync_once(void)
     static gw_event_record_t   events[MAX_BATCH_EVENTS];
     static gw_ping_record_t    pings[MAX_BATCH_PINGS];
     static gw_cmd_ack_record_t acks[MAX_BATCH_ACKS];
+    static gw_ota_progress_record_t ota[MAX_BATCH_OTA];
 
     size_t n_read  = gw_registry_peek_readings(readings, MAX_BATCH_READINGS);
     size_t n_nodes = gw_registry_snapshot_nodes(nodes, GW_MAX_NODES);
     size_t n_ev    = gw_registry_peek_events(events, MAX_BATCH_EVENTS);
     size_t n_ping  = gw_registry_peek_pings(pings, MAX_BATCH_PINGS);
     size_t n_ack   = gw_registry_peek_cmd_acks(acks, MAX_BATCH_ACKS);
+    size_t n_ota   = gw_registry_peek_ota_progress(ota, MAX_BATCH_OTA);
 
     gw_zb_meta_t zb_meta;
     gw_registry_get_zb_meta(&zb_meta);
@@ -185,6 +188,20 @@ static void perform_sync_once(void)
     }
     cJSON_AddItemToObject(root, "cmd_acks", j_acks);
 
+    cJSON *j_ota = cJSON_CreateArray();
+    for (size_t i = 0; i < n_ota; i++) {
+        cJSON *jo = cJSON_CreateObject();
+        cJSON_AddNumberToObject(jo, "job_id", ota[i].job_id);
+        cJSON_AddNumberToObject(jo, "image_id", ota[i].image_id);
+        cJSON_AddNumberToObject(jo, "node_id", ota[i].node_id);
+        cJSON_AddStringToObject(jo, "state", ota[i].state);
+        cJSON_AddNumberToObject(jo, "offset", (double)ota[i].offset);
+        cJSON_AddNumberToObject(jo, "total", (double)ota[i].total);
+        cJSON_AddStringToObject(jo, "detail", ota[i].detail);
+        cJSON_AddItemToArray(j_ota, jo);
+    }
+    cJSON_AddItemToObject(root, "ota_progress", j_ota);
+
     char *body = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!body) {
@@ -220,6 +237,7 @@ static void perform_sync_once(void)
             gw_registry_pop_events(n_ev);
             gw_registry_pop_pings(n_ping);
             gw_registry_pop_cmd_acks(n_ack);
+            gw_registry_pop_ota_progress(n_ota);
 
             cJSON *resp = cJSON_Parse(rx_buf);
             if (resp) {
@@ -233,9 +251,10 @@ static void perform_sync_once(void)
                 }
                 cJSON_Delete(resp);
             }
-            if (n_read > 0 || n_ev > 0 || n_ping > 0 || n_ack > 0) {
-                ESP_LOGI(TAG, "HTTP sync OK: pushed readings=%u events=%u pings=%u acks=%u",
-                         (unsigned)n_read, (unsigned)n_ev, (unsigned)n_ping, (unsigned)n_ack);
+            if (n_read > 0 || n_ev > 0 || n_ping > 0 || n_ack > 0 || n_ota > 0) {
+                ESP_LOGI(TAG, "HTTP sync OK: pushed readings=%u events=%u pings=%u acks=%u ota=%u",
+                         (unsigned)n_read, (unsigned)n_ev, (unsigned)n_ping, (unsigned)n_ack,
+                         (unsigned)n_ota);
             }
         } else {
             ESP_LOGW(TAG, "HTTP sync failed (err=%s, status=%d) -> buffered in RAM (%u readings)",

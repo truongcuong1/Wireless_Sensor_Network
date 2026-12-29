@@ -19,8 +19,10 @@ from .routers import (
     commands,
     events,
     export,
+    firmware,
     gateway,
     nodes,
+    ota,
     readings,
     stats,
     thresholds,
@@ -80,6 +82,8 @@ app.include_router(events.router)
 app.include_router(topology.router)
 app.include_router(thresholds.router)
 app.include_router(commands.router)
+app.include_router(firmware.router)
+app.include_router(ota.router)
 app.include_router(stats.router)
 app.include_router(export.router)
 app.include_router(ws.router)

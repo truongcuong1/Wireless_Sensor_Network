@@ -3,6 +3,7 @@
 #include "board.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "node_ota.h"
 #ifdef CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #endif
@@ -152,6 +153,34 @@ static void send_custom_cmd_unlocked(uint16_t dst_short, uint8_t dst_ep, uint16_
     esp_zb_zcl_custom_cluster_cmd_req(&req);
 }
 
+/* OTA replies are built and sent from inside the Zigbee callback, which
+ * already holds the Zigbee lock, hence the "_unlocked" variants. */
+static void send_ota_pull_unlocked(uint32_t session_id, uint16_t next_seq)
+{
+    wsn_ota_pull_pkt_t pull = {
+        .session_id = session_id,
+        .node_id = s_node_id,
+        .next_seq = next_seq,
+    };
+    wsn_pkt_finalize(&pull, sizeof(pull));
+    send_custom_cmd_unlocked(0x0000U, WSN_ZB_ENDPOINT, WSN_CMD_OTA_PULL,
+                             ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, &pull, sizeof(pull));
+    node_ota_note_pull_sent();
+}
+
+static void send_ota_ack_unlocked(uint32_t session_id, uint8_t status, uint16_t next_seq)
+{
+    wsn_ota_ack_pkt_t ack = {
+        .session_id = session_id,
+        .node_id = s_node_id,
+        .status = status,
+        .next_seq = next_seq,
+    };
+    wsn_pkt_finalize(&ack, sizeof(ack));
+    send_custom_cmd_unlocked(0x0000U, WSN_ZB_ENDPOINT, WSN_CMD_OTA_ACK,
+                             ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, &ack, sizeof(ack));
+}
+
 static esp_err_t handle_custom_cluster_msg(const esp_zb_zcl_custom_cluster_command_message_t *msg)
 {
     ESP_RETURN_ON_FALSE(msg != NULL, ESP_FAIL, TAG, "null zcl msg");
@@ -234,6 +263,86 @@ static esp_err_t handle_custom_cluster_msg(const esp_zb_zcl_custom_cluster_comma
                 wsn_pkt_finalize(&cack, sizeof(cack));
                 send_custom_cmd_unlocked(0x0000U, WSN_ZB_ENDPOINT, WSN_CMD_CONFIG_ACK,
                                          ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, &cack, sizeof(cack));
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_START:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_start_pkt_t))) {
+            wsn_ota_start_pkt_t start;
+            memcpy(&start, buf, sizeof(start));
+            if (start.node_id != 0 && start.node_id != s_node_id) {
+                break;
+            }
+            uint8_t st = node_ota_begin(&start);
+            if (st == WSN_OTA_STATUS_OK) {
+                /* Keep the radio awake long enough to receive the 8-chunk
+                 * window that follows each PULL (sleepy leaf otherwise
+                 * waits for the 3 s parent poll between frames). */
+                if (esp_zb_sleep_is_enable()) {
+                    esp_zb_sleep_set_threshold(2500);
+                }
+                send_ota_pull_unlocked(start.session_id, 0);
+                ESP_LOGI(TAG, "OTA START session=%u size=%u crc=%08x -> PULL(0)",
+                         (unsigned)start.session_id, (unsigned)start.total_size,
+                         (unsigned)start.image_crc32);
+            } else {
+                send_ota_ack_unlocked(start.session_id, st, 0);
+                ESP_LOGW(TAG, "OTA START rejected (status=%u)", st);
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_DATA:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_data_pkt_t))) {
+            wsn_ota_data_pkt_t chunk;
+            memcpy(&chunk, buf, sizeof(chunk));
+            bool pull_now = false;
+            uint8_t st = node_ota_write(chunk.session_id, chunk.seq, chunk.data,
+                                        chunk.len, &pull_now);
+            if (st != WSN_OTA_STATUS_OK) {
+                send_ota_ack_unlocked(chunk.session_id, st, node_ota_next_seq());
+                ESP_LOGW(TAG, "OTA DATA seq=%u failed (status=%u)", chunk.seq, st);
+            } else if (pull_now) {
+                send_ota_pull_unlocked(chunk.session_id, node_ota_next_seq());
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_END:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_end_pkt_t))) {
+            wsn_ota_end_pkt_t end_pkt;
+            memcpy(&end_pkt, buf, sizeof(end_pkt));
+            uint8_t st = node_ota_finish(&end_pkt);
+            send_ota_ack_unlocked(end_pkt.session_id, st,
+                                  st == WSN_OTA_STATUS_OK ? end_pkt.total_chunks
+                                                          : node_ota_next_seq());
+            if (esp_zb_sleep_is_enable()) {
+                esp_zb_sleep_set_threshold(40);
+            }
+            if (st == WSN_OTA_STATUS_OK) {
+                ESP_LOGI(TAG, "OTA END OK -> ACK sent, rebooting");
+                node_ota_schedule_reboot(800);
+            } else {
+                ESP_LOGE(TAG, "OTA END failed (status=%u)", st);
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_ABORT:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_abort_pkt_t))) {
+            wsn_ota_abort_pkt_t abort_pkt;
+            memcpy(&abort_pkt, buf, sizeof(abort_pkt));
+            if (abort_pkt.node_id == 0 || abort_pkt.node_id == s_node_id) {
+                bool was_active = node_ota_in_progress();
+                node_ota_abort();
+                if (esp_zb_sleep_is_enable()) {
+                    esp_zb_sleep_set_threshold(40);
+                }
+                if (was_active) {
+                    send_ota_ack_unlocked(abort_pkt.session_id, WSN_OTA_STATUS_OK, 0);
+                }
+                ESP_LOGW(TAG, "OTA ABORT session=%u", (unsigned)abort_pkt.session_id);
             }
         }
         break;
@@ -543,6 +652,27 @@ esp_err_t node_zb_send_cmd_ack(uint32_t cmd_id, uint8_t node_id, uint8_t status)
     send_custom_cmd_unlocked(0x0000U, WSN_ZB_ENDPOINT, WSN_CMD_CONFIG_ACK,
                              ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, &ack, sizeof(ack));
     esp_zb_lock_release();
+    return ESP_OK;
+}
+
+esp_err_t node_zb_send_ota_pull(uint32_t session_id, uint16_t next_seq)
+{
+    if (!s_joined) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
+        return ESP_ERR_TIMEOUT;
+    }
+    wsn_ota_pull_pkt_t pull = {
+        .session_id = session_id,
+        .node_id = s_node_id,
+        .next_seq = next_seq,
+    };
+    wsn_pkt_finalize(&pull, sizeof(pull));
+    send_custom_cmd_unlocked(0x0000U, WSN_ZB_ENDPOINT, WSN_CMD_OTA_PULL,
+                             ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, &pull, sizeof(pull));
+    esp_zb_lock_release();
+    node_ota_note_pull_sent();
     return ESP_OK;
 }
 

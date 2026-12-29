@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..constants import FLAG_IS_RELAY
-from ..models import Event, Gateway, Node, Ping, Reading
-from ..schemas import CmdAckIn, EventIn, NodeIn, PingIn, ReadingIn, SyncIn
+from ..models import Event, FirmwareImage, Gateway, Node, OtaJob, Ping, Reading
+from ..schemas import CmdAckIn, EventIn, NodeIn, OtaProgressIn, PingIn, ReadingIn, SyncIn
 from ..serializers import ping_dict, reading_dict
 from ..timeutil import from_ms, to_ms, utcnow
 from . import alert_engine, command_queue, node_state
@@ -251,6 +251,47 @@ def _process_pings(db, ctx, pings: list[PingIn], now: datetime) -> None:
         ctx.push("ping", ping_dict(p))
 
 
+_OTA_STATES = ("downloading", "pushing", "success", "failed", "aborted")
+
+
+def _process_ota_progress(db, ctx, items: list[OtaProgressIn], now: datetime) -> None:
+    """Cập nhật job OTA theo báo cáo tiến độ của gateway."""
+    for op in items:
+        if not op.job_id:
+            continue
+        job = db.get(OtaJob, op.job_id)
+        if job is None:
+            continue
+        state = (op.state or "pushing").lower()
+        if state not in _OTA_STATES:
+            continue
+        job.state = state
+        if op.total:
+            job.total_bytes = op.total
+        if op.offset:
+            job.progress_bytes = max(job.progress_bytes or 0, min(op.offset, job.total_bytes or op.offset))
+        job.detail = (op.detail or "")[:255]
+        job.updated_at = now
+        if state in ("success", "failed", "aborted"):
+            job.finished_at = now
+            if job.command_id:
+                command_queue.apply_ack(
+                    db, ctx, job.command_id, "ok" if state == "success" else "fail",
+                    job.detail or state, now,
+                )
+            if state == "success":
+                img = db.get(FirmwareImage, job.image_id)
+                node = db.get(Node, job.node_id)
+                if img is not None and node is not None:
+                    node.fw = img.version
+                    node.updated_at = now
+                    ctx.touch(node)
+        ctx.push("ota", {
+            "job_id": job.id, "state": job.state,
+            "progress_bytes": job.progress_bytes, "total_bytes": job.total_bytes,
+        })
+
+
 def ingest_sync(db: Session, payload: SyncIn, now: Optional[datetime] = None) -> dict[str, Any]:
     """Xử lý một lô sync. Trả về body response theo hợp đồng."""
     now = now or utcnow()
@@ -277,6 +318,7 @@ def ingest_sync(db: Session, payload: SyncIn, now: Optional[datetime] = None) ->
             readings, bad_r = _parse(ReadingIn, payload.readings)
             pings, bad_p = _parse(PingIn, payload.pings)
             acks, bad_a = _parse(CmdAckIn, payload.cmd_acks)
+            progress, bad_o = _parse(OtaProgressIn, payload.ota_progress)
 
             # nodes trước để tạo node/relay + quan hệ cha-con; rồi events; cuối cùng readings (dữ liệu mới nhất thắng)
             gw_rc = {ev.node_id for ev in events if ev.type == "route_changed" and ev.node_id is not None}
@@ -284,6 +326,7 @@ def ingest_sync(db: Session, payload: SyncIn, now: Optional[datetime] = None) ->
             _process_events(db, ctx, events, now, payload.gw_id)
             accepted, dups = _process_readings(db, ctx, readings, now, gw_rc)
             _process_pings(db, ctx, pings, now)
+            _process_ota_progress(db, ctx, progress, now)
             for a in acks:
                 command_queue.apply_ack(db, ctx, a.cmd_id, a.status, a.detail or "", now)
 
@@ -302,7 +345,7 @@ def ingest_sync(db: Session, payload: SyncIn, now: Optional[datetime] = None) ->
         "accepted": {
             "readings": accepted,
             "duplicates": dups,
-            "rejected": bad_e + bad_n + bad_r + bad_p + bad_a,
+                "rejected": bad_e + bad_n + bad_r + bad_p + bad_a + bad_o,
         },
         "commands": commands,
     }

@@ -21,3 +21,7 @@ CONFIG_ESP_PHY_MAC_BB_PD=y
 
 # Keep USB Serial/JTAG & UART0 console usable
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# OTA: let the bootloader roll back to the previous slot if a freshly flashed
+# image never confirms itself (see node_ota_tick()).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

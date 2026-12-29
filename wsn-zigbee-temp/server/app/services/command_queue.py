@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import Command, Node
+from ..models import Command, Node, OtaJob
 from ..serializers import command_dict
 from .live_hub import Notifier
 
@@ -37,10 +37,21 @@ def create_command(
 def expire_commands(db: Session, ctx: Notifier, now: datetime) -> int:
     """sent > cmd_timeout_s không có ack → timeout; pending quá lâu (gateway không lấy) → timeout."""
     n = 0
+    def _ota_active(c: Command) -> bool:
+        if c.type != "ota":
+            return False
+        job_id = (c.params or {}).get("job_id")
+        if not job_id:
+            return False
+        job = db.get(OtaJob, int(job_id))
+        return job is not None and job.state not in ("success", "failed", "aborted")
+
     sent_before = now - timedelta(seconds=settings.cmd_timeout_s)
     for c in db.execute(
         select(Command).where(Command.status == "sent", Command.sent_at < sent_before)
     ).scalars():
+        if _ota_active(c):
+            continue  # OTA chạy dài hơn cmd_timeout_s: job tự báo fail nếu lỗi
         c.status = "timeout"
         c.detail = "không nhận được ack từ gateway"
         c.acked_at = now
@@ -50,6 +61,8 @@ def expire_commands(db: Session, ctx: Notifier, now: datetime) -> int:
     for c in db.execute(
         select(Command).where(Command.status == "pending", Command.created_at < pend_before)
     ).scalars():
+        if _ota_active(c):
+            continue
         c.status = "timeout"
         c.detail = "gateway không lấy lệnh"
         c.acked_at = now

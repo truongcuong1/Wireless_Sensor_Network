@@ -1,9 +1,12 @@
+#include <string.h>
+
 #include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "gw_ota.h"
 #include "gw_registry.h"
 #include "gw_uplink.h"
 #include "gw_wifi.h"
@@ -11,6 +14,23 @@
 #include "nvs_flash.h"
 
 static const char *TAG = "wsn_gw_main";
+
+/* CONFIG_WSN_SERVER_SYNC_URL points at .../api/v1/gateway/sync; the OTA
+ * downloader needs the origin part only. */
+static void derive_server_base(const char *sync_url, char *out, size_t cap)
+{
+    static const char suffix[] = "/api/v1/gateway/sync";
+    size_t n = strlen(sync_url);
+    size_t sl = sizeof(suffix) - 1;
+    if (n > sl && strcmp(sync_url + n - sl, suffix) == 0) {
+        n -= sl;
+    }
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    memcpy(out, sync_url, n);
+    out[n] = '\0';
+}
 
 static void gw_button_monitor_task(void *arg)
 {
@@ -78,7 +98,16 @@ void app_main(void)
                                 (int8_t)CONFIG_WSN_ZB_TX_POWER_DBM,
                                 (uint8_t)CONFIG_WSN_BOOT_PERMIT_JOIN_S));
 
-    /* 3) Start HTTP Uplink & Downlink Command Sync Worker */
+    /* 3) Start OTA worker (downloads firmware from server, streams to nodes) */
+    static char s_server_base[192];
+    derive_server_base(CONFIG_WSN_SERVER_SYNC_URL, s_server_base, sizeof(s_server_base));
+    gw_ota_cfg_t ocfg = {
+        .server_base_url = s_server_base,
+        .gateway_key = CONFIG_WSN_GATEWAY_API_KEY,
+    };
+    ESP_ERROR_CHECK(gw_ota_start(&ocfg));
+
+    /* 4) Start HTTP Uplink & Downlink Command Sync Worker */
     gw_uplink_cfg_t ucfg = {
         .gw_id = CONFIG_WSN_GW_ID,
         .sync_url = CONFIG_WSN_SERVER_SYNC_URL,
@@ -87,6 +116,6 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(gw_uplink_start(&ucfg));
 
-    /* 4) Start physical BOOT button helper */
+    /* 5) Start physical BOOT button helper */
     xTaskCreate(gw_button_monitor_task, "gw_btn", 3072, NULL, 3, NULL);
 }

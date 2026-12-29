@@ -10,7 +10,8 @@ ALERT_TYPES = ("temp_high", "temp_low", "node_offline", "relay_lost", "hw_alert"
 
 EVENT_TYPES = (
     "gw_boot", "node_joined", "node_left", "node_online", "node_offline", "relay_lost",
-    "relay_recovered", "route_changed", "permit_join", "duplicate_dropped", "wifi_reconnect", "info",
+    "relay_recovered", "route_changed", "permit_join", "duplicate_dropped", "wifi_reconnect",
+    "ota_started", "ota_done", "ota_failed", "ota_aborted", "info",
 )
 
-CMD_TYPES = ("set_config", "ping", "permit_join", "identify")
+CMD_TYPES = ("set_config", "ping", "permit_join", "identify", "ota", "ota_abort")

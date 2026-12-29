@@ -14,6 +14,7 @@ extern "C" {
 #define GW_EVENT_QUEUE_CAP      64
 #define GW_PING_QUEUE_CAP       64
 #define GW_CMD_ACK_QUEUE_CAP    32
+#define GW_OTA_QUEUE_CAP        16
 #define GW_DUP_SEQ_HISTORY      8
 
 typedef struct {
@@ -34,6 +35,7 @@ typedef struct {
     uint16_t sample_period_s;
     float    alert_high_c;
     float    alert_low_c;
+    char     fw[32];            /* Last known node firmware version */
 
     /* Duplicate suppression state (LRU window over (boot_id, seq)) */
     uint16_t last_boot_id;
@@ -84,6 +86,16 @@ typedef struct {
 } gw_cmd_ack_record_t;
 
 typedef struct {
+    uint32_t job_id;
+    uint32_t image_id;
+    uint8_t  node_id;
+    char     state[16];         /* downloading|pushing|success|failed|aborted */
+    uint32_t offset;
+    uint32_t total;
+    char     detail[96];
+} gw_ota_progress_record_t;
+
+typedef struct {
     uint16_t pan_id;
     uint8_t  channel;
     uint16_t permit_join_s;
@@ -116,6 +128,10 @@ int16_t gw_registry_find_node_id_by_short(uint16_t short_addr);
 void gw_registry_push_event(const char *type, int16_t node_id, const char *detail);
 void gw_registry_push_ping(const gw_ping_record_t *ping);
 void gw_registry_push_cmd_ack(uint32_t cmd_id, const char *status, const char *detail);
+void gw_registry_push_ota_progress(const gw_ota_progress_record_t *progress);
+
+/** @brief Remember the firmware version now running on a node (after OTA). */
+void gw_registry_set_node_fw(uint8_t node_id, const char *fw);
 
 /**
  * @brief Periodic liveness check (detects node_offline / relay_lost when silence > 3*period + 15 s).
@@ -136,6 +152,9 @@ void   gw_registry_pop_pings(size_t count);
 
 size_t gw_registry_peek_cmd_acks(gw_cmd_ack_record_t *out, size_t max_items);
 void   gw_registry_pop_cmd_acks(size_t count);
+
+size_t gw_registry_peek_ota_progress(gw_ota_progress_record_t *out, size_t max_items);
+void   gw_registry_pop_ota_progress(size_t count);
 
 bool   gw_registry_has_urgent_data(void);
 

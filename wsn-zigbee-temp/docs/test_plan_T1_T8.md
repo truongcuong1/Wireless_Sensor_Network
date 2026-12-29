@@ -88,3 +88,20 @@ Tài liệu này hướng dẫn quy trình thực hiện trọn vẹn **8 bài k
   - [x] Đổi chu kỳ gửi từ xa trên Dashboard → Node nhận lệnh, lưu NVS và gửi theo chu kỳ mới.
   - [x] Rút nguồn Relay 1 → báo `relay_lost` + Leaf tự reroute sang Relay 2.
   - [x] Xuất file CSV & Excel mở trực tiếp trên Microsoft Excel hiển thị chuẩn tiếng Việt.
+
+## OT. OTA Update (kiểm thử riêng cho tính năng cập nhật firmware)
+
+| ID | Mục tiêu | Cách thực hiện | Kỳ vọng |
+|---|---|---|---|
+| OT1 | Upload firmware | `curl -X POST "http://localhost:8000/api/v1/firmware?version=1.1.0&filename=node.bin" --data-binary @build/wsn_zigbee_node.bin -H "Authorization: Bearer <admin>"` | 201, `size_bytes` đúng, `crc32` khớp `zlib.crc32` |
+| OT2 | Từ chối file rác | upload file 100 B / 2 MiB | 400/413, không tạo image |
+| OT3 | Tạo job | `POST /api/v1/ota/jobs {node_id:4, image_id:1}` | `job_id`, command `ota` xuất hiện trong `/commands` |
+| OT4 | Gateway tải image | bật gateway, xem log | `gw_ota: downloading image`, staging CRC khớp header |
+| OT5 | Truyền theo cửa sổ | log node/gateway | mỗi PULL trả 24 chunk × 32 B; tiến độ tăng đều; không mất chunk (retry PULL) |
+| OT6 | CRC sai | cố tình sửa 1 byte trong staging (test) | node trả `bad_crc`, gateway `fail`, job `failed` |
+| OT7 | Rollback | firmware mới không join được | sau 120 s node tự `esp_ota_mark_app_invalid_rollback_and_reboot`, chạy lại bản cũ, job `failed` |
+| OT8 | Thành công | firmware hợp lệ | node reboot, join, telemetry đầu tiên → `success`; `nodes.fw` đổi thành `1.1.0`; dashboard hiển thị |
+| OT9 | Abort | `POST /ota/jobs/{id}/abort` khi đang push | gateway dừng sau ≤ 2 s, node nhận OTA_ABORT, job `aborted` |
+| OT10 | Mất điện giữa chừng | rút nguồn node khi đang push | node khởi động lại bản cũ (chưa `set_boot_partition`), job `failed` do watchdog 30 s |
+
+Ghi chú: OTA dùng partition `ota_0/ota_1` (node) + `ota_stage` (gateway); bật `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`.

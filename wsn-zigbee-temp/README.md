@@ -110,3 +110,12 @@ build_all.bat leaf4   flash COM10
 build_all.bat leaf5   flash COM11
 ```
 3. Để chứng minh truyền **≥ 2 hop** ngay trên bàn thí nghiệm: bật `Gateway` + `Relay 1` + `Relay 2` trước → trên Dashboard vào tab **Quản trị → Permit Join** → chọn **`Chỉ mở trên Relay Node #1`** → bật nguồn `Leaf 3, 4, 5` (giữ nút `BOOT` 3 giây nếu Leaf từng ghép mạng cũ). Sơ đồ **Topology** sẽ hiển thị rõ cây đa chặng `Gateway → Relay 1 → Leaf 3/4/5 (2 hops)`.
+
+### Cập nhật firmware OTA
+1. Build node: `idf.py build` → `build/wsn_zigbee_node.bin`.
+2. Upload: `POST /api/v1/firmware?version=<ver>&filename=node.bin` (admin, raw body).
+3. Tạo job: `POST /api/v1/ota/jobs {"node_id":4,"image_id":1}` (admin) hoặc trên dashboard (tab Admin).
+4. Theo dõi: `GET /api/v1/ota/jobs`, log gateway `gw_ota`, log node `node_ota`.
+5. Huỷ: `POST /api/v1/ota/jobs/{id}/abort`.
+
+Chi tiết giao thức/partition/rollback: `docs/api_contract.md` mục OTA và `docs/test_plan_T1_T8.md` mục OT.

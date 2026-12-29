@@ -179,6 +179,70 @@ export async function mount(root, ctx) {
         </table>
       </div>
     </div>
+
+    <!-- Panel 5: OTA cập nhật firmware -->
+    <div class="panel" style="grid-column:1/-1;">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">5. OTA &mdash; Cập nhật Firmware từ xa (Server &rarr; Gateway &rarr; Node)</h3>
+          <div style="font-size:12px;color:var(--text-muted);">
+            Upload <code>.bin</code> &rarr; tạo job cho node &rarr; gateway tải image, đẩy từng cửa sổ 8 chunk &rarr; node ghi slot OTA dự phòng, kiểm CRC32, reboot và rollback nếu không join được.
+          </div>
+        </div>
+        <button class="btn btn-sm" id="adm-ota-refresh" type="button">Làm mới</button>
+      </div>
+
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div class="form-group">
+          <label for="ota-file">File firmware (.bin, &le; 1 MiB)</label>
+          <input id="ota-file" type="file" accept=".bin" ${disabledAttr} />
+        </div>
+        <div class="form-group">
+          <label for="ota-ver">Phiên bản (VD: 1.1.0)</label>
+          <input id="ota-ver" type="text" placeholder="1.1.0" ${disabledAttr} />
+        </div>
+        <div class="form-group" style="align-self:end;">
+          ${ctx.isAdmin ? `<button class="btn btn-primary btn-sm" id="adm-ota-upload" type="button">Upload Firmware</button>` : ''}
+        </div>
+      </div>
+
+      <div class="form-grid" style="margin-bottom:14px;">
+        <div class="form-group">
+          <label for="ota-image">Image đã upload</label>
+          <select id="ota-image" ${disabledAttr}></select>
+        </div>
+        <div class="form-group">
+          <label for="ota-node">Node đích</label>
+          <select id="ota-node" ${disabledAttr}>
+            <option value="1">Node #1 (Relay)</option>
+            <option value="2">Node #2 (Relay)</option>
+            <option value="3">Node #3 (Leaf)</option>
+            <option value="4" selected>Node #4 (Leaf)</option>
+            <option value="5">Node #5 (Leaf)</option>
+          </select>
+        </div>
+        <div class="form-group" style="align-self:end;">
+          ${ctx.isAdmin ? `<button class="btn btn-primary btn-sm" id="adm-ota-create" type="button">Tạo OTA Job</button>` : ''}
+        </div>
+      </div>
+
+      <div class="table-scroll" style="max-height:280px;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>#job</th>
+              <th>Image</th>
+              <th>Node</th>
+              <th>Trạng thái</th>
+              <th>Tiến độ</th>
+              <th>Cập nhật</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="adm-ota-tbody"></tbody>
+        </table>
+      </div>
+    </div>
   `;
 
   function statusBadge(st) {
@@ -249,6 +313,67 @@ export async function mount(root, ctx) {
     document.getElementById('adm-cmd-tbody').innerHTML = items.length
       ? items.map(cmdRowHtml).join('')
       : `<tr><td colspan="10" style="text-align:center;color:var(--text-muted)">Chưa có lệnh nào được tạo</td></tr>`;
+  }
+
+  function otaBadge(st) {
+    if (st === 'success') return `<span class="pill pill-ok">success</span>`;
+    if (st === 'failed') return `<span class="pill pill-danger">failed</span>`;
+    if (st === 'aborted') return `<span class="pill pill-muted">aborted</span>`;
+    if (st === 'pushing' || st === 'downloading') return `<span class="pill pill-accent">${escapeHtml(st)}</span>`;
+    return `<span class="pill pill-warn">${escapeHtml(st)}</span>`;
+  }
+
+  function otaRowHtml(j) {
+    const pct = j.percent === null || j.percent === undefined ? '--' : `${j.percent}%`;
+    const active = ['queued', 'downloading', 'pushing'].includes(j.state);
+    return `
+      <tr data-ota-id="${j.id}">
+        <td class="mono">#${j.id}</td>
+        <td class="mono">${escapeHtml(j.version || ('image #' + j.image_id))}</td>
+        <td>Node #${j.node_id}</td>
+        <td>${otaBadge(j.state)}</td>
+        <td class="mono">${pct} <span style="color:var(--text-soft)">(${j.progress_bytes || 0}/${j.total_bytes || 0} B)</span></td>
+        <td>${fmtTime(j.updated_ms)}</td>
+        <td>${(ctx.isAdmin && active)
+          ? `<button class="btn btn-sm btn-danger" data-ota-abort="${j.id}" type="button">Huỷ</button>`
+          : '<span style="color:var(--text-soft)">--</span>'}</td>
+      </tr>
+    `;
+  }
+
+  async function loadOta() {
+    const [imgRes, jobRes] = await Promise.all([
+      apiFetch('/api/v1/firmware'),
+      apiFetch('/api/v1/ota/jobs?limit=30'),
+    ]);
+    const images = imgRes.items || [];
+    const sel = document.getElementById('ota-image');
+    if (sel) {
+      sel.innerHTML = images.length
+        ? images.map((im) => `<option value="${im.id}">#${im.id} v${escapeHtml(im.version)} — ${im.size_bytes} B, crc ${(im.crc32 >>> 0).toString(16)}</option>`).join('')
+        : '<option value="">Chưa có firmware nào</option>';
+    }
+    const jobs = jobRes.items || [];
+    const tbody = document.getElementById('adm-ota-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = jobs.length
+      ? jobs.map(otaRowHtml).join('')
+      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">Chưa có OTA job nào</td></tr>`;
+
+    if (ctx.isAdmin) {
+      tbody.querySelectorAll('[data-ota-abort]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-ota-abort');
+          try {
+            await apiFetch(`/api/v1/ota/jobs/${id}/abort`, { method: 'POST' });
+            showToast(`Đã gửi yêu cầu huỷ OTA job #${id}`, 'ok');
+            loadOta();
+          } catch (e) {
+            showToast(e.message, 'danger');
+          }
+        });
+      });
+    }
   }
 
   if (ctx.isAdmin) {
@@ -340,9 +465,56 @@ export async function mount(root, ctx) {
         showToast(e.message, 'danger');
       }
     });
+
+    document.getElementById('adm-ota-upload').addEventListener('click', async () => {
+      const input = document.getElementById('ota-file');
+      const file = input.files && input.files[0];
+      if (!file) {
+        showToast('Chọn file .bin trước khi upload', 'warn');
+        return;
+      }
+      const version = document.getElementById('ota-ver').value.trim() || 'dev';
+      try {
+        const buf = await file.arrayBuffer();
+        const img = await apiFetch(
+          `/api/v1/firmware?version=${encodeURIComponent(version)}&filename=${encodeURIComponent(file.name)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: buf,
+          }
+        );
+        showToast(`Đã upload firmware #${img.id} v${img.version} (${img.size_bytes} B)`, 'ok');
+        input.value = '';
+        loadOta();
+      } catch (e) {
+        showToast(e.message, 'danger');
+      }
+    });
+
+    document.getElementById('adm-ota-create').addEventListener('click', async () => {
+      const imageId = Number(document.getElementById('ota-image').value);
+      const nodeId = Number(document.getElementById('ota-node').value);
+      if (!imageId) {
+        showToast('Chưa có firmware nào để tạo job', 'warn');
+        return;
+      }
+      try {
+        const res = await apiFetch('/api/v1/ota/jobs', {
+          method: 'POST',
+          body: JSON.stringify({ node_id: nodeId, image_id: imageId }),
+        });
+        showToast(`Đã tạo OTA job #${res.id} cho Node #${nodeId}`, 'ok');
+        loadOta();
+        loadCommands();
+      } catch (e) {
+        showToast(e.message, 'danger');
+      }
+    });
   }
 
   document.getElementById('adm-cmd-refresh').addEventListener('click', loadCommands);
+  document.getElementById('adm-ota-refresh').addEventListener('click', loadOta);
 
   cleanups.push(
     ctx.liveSocket.on('command', (c) => {
@@ -359,7 +531,13 @@ export async function mount(root, ctx) {
     })
   );
 
-  await Promise.all([loadThresholds(), loadCommands()]);
+  cleanups.push(
+    ctx.liveSocket.on('ota', () => {
+      loadOta().catch(() => {});
+    })
+  );
+
+  await Promise.all([loadThresholds(), loadCommands(), loadOta()]);
 
   return () => {
     for (const fn of cleanups) fn();

@@ -80,6 +80,16 @@ class CmdAckIn(_Lenient):
     detail: Optional[str] = ""
 
 
+class OtaProgressIn(_Lenient):
+    job_id: int = 0
+    image_id: Optional[int] = None
+    node_id: Optional[int] = None
+    state: str = "pushing"          # downloading|pushing|success|failed|aborted
+    offset: Optional[int] = 0
+    total: Optional[int] = 0
+    detail: Optional[str] = ""
+
+
 class SyncIn(_Lenient):
     """Các mảng để dạng list[Any] rồi validate từng phần tử, để 1 phần tử hỏng không làm hỏng cả lô."""
 
@@ -93,6 +103,7 @@ class SyncIn(_Lenient):
     events: list[Any] = Field(default_factory=list)
     pings: list[Any] = Field(default_factory=list)
     cmd_acks: list[Any] = Field(default_factory=list)
+    ota_progress: list[Any] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- REST dashboard
@@ -136,6 +147,11 @@ class PermitJoinIn(BaseModel):
         if self.target == "node" and self.node_id is None:
             raise ValueError("target=node cần node_id")
         return self
+
+
+class OtaJobIn(BaseModel):
+    node_id: int = Field(ge=1, le=65535)
+    image_id: int = Field(ge=1)
 
 
 class ThresholdIn(BaseModel):

@@ -73,4 +73,14 @@ menu "WSN Sensor Node Configuration (EE4552)"
             Enable only when testing bare ESP32-H2 devkits without MCP9808 soldered.
             Leave disabled (n) on the custom PCB so disconnected sensor raises WSN_FLAG_SENSOR_ERR.
 
+    config WSN_OTA_VERIFY_TIMEOUT_S
+        int "OTA image validation timeout (seconds)"
+        range 30 600
+        default 120
+        help
+            After an OTA reboot the node keeps the new image in PENDING_VERIFY
+            until it joins the network and receives one telemetry ACK. If that
+            does not happen within this timeout, the bootloader rolls back to
+            the previous OTA slot.
+
 endmenu

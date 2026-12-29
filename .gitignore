@@ -1,0 +1,24 @@
+# Python / server (venv, cache, local secrets & data)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+**/server/data/
+**/server/*.db
+
+# ESP-IDF build output & downloaded component bundles
+build/
+build_*/
+managed_components/
+sdkconfig
+sdkconfig.old
+*.bin
+*.elf
+*.map
+build_out.txt
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db

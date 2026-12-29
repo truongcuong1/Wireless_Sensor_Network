@@ -24,7 +24,7 @@ extern "C" {
 #define WSN_PROTO_MAGIC             0x57U   /* 'W' */
 #define WSN_PROTO_VERSION           0x01U
 
-#define WSN_FW_VERSION_STR          "1.0.0"
+#define WSN_FW_VERSION_STR          "1.1.0"
 
 /* Custom ZCL Command IDs on cluster WSN_ZB_CLUSTER_ID */
 typedef enum {
@@ -35,7 +35,38 @@ typedef enum {
     WSN_CMD_PING_REQ        = 0x20, /* Gateway -> Node: RTT probe request */
     WSN_CMD_PING_RSP        = 0x21, /* Node -> Gateway: RTT probe response */
     WSN_CMD_IDENTIFY        = 0x30, /* Gateway -> Node: blink LED on GPIO0 */
+    /* --- OTA over Zigbee (gateway <-> node, custom cluster) --- */
+    WSN_CMD_OTA_START       = 0x40, /* Gateway -> Node: open OTA session */
+    WSN_CMD_OTA_DATA        = 0x41, /* Gateway -> Node: one firmware chunk */
+    WSN_CMD_OTA_END         = 0x42, /* Gateway -> Node: verify image + set boot partition */
+    WSN_CMD_OTA_PULL        = 0x43, /* Node -> Gateway: "send me chunks from next_seq" */
+    WSN_CMD_OTA_ABORT       = 0x44, /* Gateway -> Node: cancel session */
+    WSN_CMD_OTA_ACK         = 0x45, /* Node -> Gateway: result / fatal error */
 } wsn_cmd_id_t;
+
+/* ---- OTA protocol parameters -------------------------------------------
+ * 42-byte OTA_DATA frame = single 802.15.4 frame, no APS fragmentation.
+ * Transfer is PULL-driven so a sleepy end device never depends on the
+ * parent's 3 s indirect-poll queue: after each window the node sends
+ * WSN_CMD_OTA_PULL(next_seq) and the gateway answers immediately with the
+ * next <= WSN_OTA_WINDOW chunks while the node is still awake.
+ */
+#define WSN_OTA_CHUNK_SIZE          32U
+#define WSN_OTA_WINDOW              24U   /* chunks sent per PULL (node stays awake) */
+#define WSN_OTA_PULL_RETRY_MS       1200U  /* node re-PULL when a window is lost */
+#define WSN_OTA_START_TIMEOUT_MS    8000U  /* gateway wait for the first PULL */
+#define WSN_OTA_END_TIMEOUT_MS      10000U /* esp_ota_end() verifies the image */
+#define WSN_OTA_PROGRESS_TIMEOUT_MS 30000U /* gateway gives up without progress */
+#define WSN_OTA_MAX_IMAGE_BYTES     (1024U * 1024U)
+
+/* wsn_ota_ack_pkt_t.status values */
+#define WSN_OTA_STATUS_OK           0U
+#define WSN_OTA_STATUS_ERR_STATE    1U /* no session / wrong session / busy */
+#define WSN_OTA_STATUS_ERR_PARAM    2U /* bad size, len or sequence */
+#define WSN_OTA_STATUS_ERR_WRITE    3U /* esp_ota_write() failed */
+#define WSN_OTA_STATUS_ERR_CRC      4U /* whole-image CRC32 mismatch */
+#define WSN_OTA_STATUS_ERR_VERIFY   5U /* esp_ota_end() rejected the image */
+#define WSN_OTA_STATUS_ERR_BOOT     6U /* esp_ota_set_boot_partition() failed */
 
 /* Telemetry bit-flags (matches docs/api_contract.md Section 1) */
 #define WSN_FLAG_TEMP_HIGH          (1U << 0) /* temp >= alert_high */
@@ -151,10 +182,87 @@ typedef struct __attribute__((packed)) {
     uint8_t  crc8;
 } wsn_identify_pkt_t;
 
+/* 23-byte OTA session start: Gateway -> Node */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;        /* OtaJob.id (server) */
+    uint32_t image_id;          /* FirmwareImage.id (server) */
+    uint8_t  node_id;           /* Target logical node ID */
+    uint8_t  fw_major;          /* Target firmware version, informational */
+    uint8_t  fw_minor;
+    uint8_t  fw_patch;
+    uint32_t total_size;        /* Image size in bytes */
+    uint32_t image_crc32;       /* CRC-32/ISO-HDLC of the whole image */
+    uint8_t  crc8;
+} wsn_ota_start_pkt_t;
+
+/* 42-byte OTA chunk: Gateway -> Node (fits one 802.15.4 frame) */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;
+    uint16_t seq;               /* Chunk index: byte offset = seq * WSN_OTA_CHUNK_SIZE */
+    uint8_t  len;               /* Valid bytes in data[] (1..WSN_OTA_CHUNK_SIZE) */
+    uint8_t  data[WSN_OTA_CHUNK_SIZE];
+    uint8_t  crc8;
+} wsn_ota_data_pkt_t;
+
+/* 13-byte OTA end: Gateway -> Node */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;
+    uint32_t image_crc32;
+    uint16_t total_chunks;
+    uint8_t  crc8;
+} wsn_ota_end_pkt_t;
+
+/* 10-byte OTA pull / progress request: Node -> Gateway */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;
+    uint8_t  node_id;
+    uint16_t next_seq;          /* First chunk the node still needs; == total_chunks means "send END" */
+    uint8_t  crc8;
+} wsn_ota_pull_pkt_t;
+
+/* 8-byte OTA abort: Gateway -> Node */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;
+    uint8_t  node_id;
+    uint8_t  crc8;
+} wsn_ota_abort_pkt_t;
+
+/* 11-byte OTA progress / result: Node -> Gateway */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;
+    uint8_t  version;
+    uint32_t session_id;
+    uint8_t  node_id;
+    uint8_t  status;            /* WSN_OTA_STATUS_* */
+    uint16_t next_seq;          /* Next expected chunk; for END ACK = total chunks */
+    uint8_t  crc8;
+} wsn_ota_ack_pkt_t;
+
 /**
  * @brief Compute CRC-8 (polynomial 0x31, init 0x00) over buffer.
  */
 uint8_t wsn_crc8(const void *data, size_t len);
+
+/**
+ * @brief CRC-32/ISO-HDLC (zlib compatible) helpers used to integrity-check
+ *        a whole firmware image on both gateway and node.
+ *
+ * Start with wsn_crc32_begin(), feed every chunk with wsn_crc32_update(),
+ * finish with wsn_crc32_end(). The result equals zlib.crc32(data) & 0xFFFFFFFF.
+ */
+uint32_t wsn_crc32_begin(void);
+uint32_t wsn_crc32_update(uint32_t crc, const void *data, size_t len);
+uint32_t wsn_crc32_end(uint32_t crc);
 
 /**
  * @brief Stamp magic, version, and trailing crc8 byte on a packed frame.

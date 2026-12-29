@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .constants import FLAG_LATE
-from .models import Alert, Command, Event, Node, Ping, Reading
+from .models import Alert, Command, Event, FirmwareImage, Node, OtaJob, Ping, Reading
 from .timeutil import iso, to_ms
 
 
@@ -147,4 +147,37 @@ def command_dict(c: Command) -> dict[str, Any]:
         "created_ms": to_ms(c.created_at),
         "sent_ms": to_ms(c.sent_at),
         "acked_ms": to_ms(c.acked_at),
+    }
+
+
+def firmware_dict(f: FirmwareImage) -> dict[str, Any]:
+    return {
+        "id": f.id,
+        "version": f.version,
+        "filename": f.filename,
+        "size_bytes": f.size_bytes,
+        "crc32": f.crc32,
+        "sha256": f.sha256,
+        "notes": f.notes,
+        "uploaded_by": f.uploaded_by,
+        "uploaded_at": iso(f.uploaded_at),
+    }
+
+
+def ota_job_dict(j: OtaJob) -> dict[str, Any]:
+    return {
+        "id": j.id,
+        "image_id": j.image_id,
+        "node_id": j.node_id,
+        "command_id": j.command_id,
+        "state": j.state,
+        "progress_bytes": j.progress_bytes,
+        "total_bytes": j.total_bytes,
+        "percent": round(100.0 * j.progress_bytes / j.total_bytes, 1)
+        if j.total_bytes
+        else 0.0,
+        "detail": j.detail,
+        "created_ms": to_ms(j.created_at),
+        "updated_ms": to_ms(j.updated_at),
+        "finished_ms": to_ms(j.finished_at),
     }

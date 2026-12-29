@@ -8,6 +8,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mcp9808.h"
+#include "node_ota.h"
 #include "node_store.h"
 #include "node_zb.h"
 #include "wsn_backoff.h"
@@ -379,6 +380,15 @@ static void node_app_task(void *arg)
     while (true) {
         board_poll_button();
 
+        /* OTA: confirm/rollback a freshly flashed image, and retry a lost
+         * data window by re-sending PULL(next_seq). */
+        node_ota_tick(node_zb_is_joined(), s_last_acked_seq > 0U);
+        uint32_t ota_session = 0;
+        uint16_t ota_next_seq = 0;
+        if (node_ota_pull_due(&ota_session, &ota_next_seq)) {
+            (void)node_zb_send_ota_pull(ota_session, ota_next_seq);
+        }
+
         now_ms = esp_timer_get_time() / 1000LL;
         int64_t wait_sample = next_sample_ms - now_ms;
         int64_t wait_report = next_report_ms - now_ms;
@@ -459,6 +469,7 @@ esp_err_t node_app_start(const node_app_init_t *init)
     s_ev = xEventGroupCreate();
 
     ESP_ERROR_CHECK(board_init(on_button_event, NULL));
+    ESP_ERROR_CHECK(node_ota_init());
 
     /* Load persisted runtime config and increment monotonic boot_id */
     s_cfg.report_period_s = init->default_report_s;

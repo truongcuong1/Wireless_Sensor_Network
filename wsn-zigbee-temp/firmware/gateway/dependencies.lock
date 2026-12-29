@@ -1,4 +1,14 @@
 dependencies:
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   espressif/esp-zboss-lib:
     component_hash: 6aa640ab7f820509b2ec199dd1a1d8857d02515f0d1091626e90c10174ad0e78
     dependencies:
@@ -22,11 +32,12 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.1
+    version: 6.1.1
 direct_dependencies:
+- espressif/cjson
 - espressif/esp-zboss-lib
 - espressif/esp-zigbee-lib
 - idf
-manifest_hash: 0d162797ba66897accc61ad4e09dbd53b0cdbeaa30e845b04b16e633610e69fa
+manifest_hash: 9219d8c3b5442b0c47b970f46f836355663cf7a556177b9b23a3ad4e2819105c
 target: esp32c6
-version: 2.0.0
+version: 3.0.0

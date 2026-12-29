@@ -57,6 +57,12 @@ esp_err_t node_zb_send_telemetry(const wsn_telemetry_pkt_t *pkt);
 esp_err_t node_zb_send_cmd_ack(uint32_t cmd_id, uint8_t node_id, uint8_t status);
 
 /**
+ * @brief Send an OTA pull request (WSN_CMD_OTA_PULL) to the Coordinator.
+ *        Used by the app task to retry a lost data window.
+ */
+esp_err_t node_zb_send_ota_pull(uint32_t session_id, uint16_t next_seq);
+
+/**
  * @brief On a Relay Router (ZR), open Permit-Joining locally for duration_s seconds
  *        so multi-hop Leaf nodes can associate specifically through this Relay (Test T3).
  */

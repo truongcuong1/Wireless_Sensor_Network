@@ -26,6 +26,9 @@ static size_t s_pq_head = 0, s_pq_cnt = 0;
 static gw_cmd_ack_record_t s_aq[GW_CMD_ACK_QUEUE_CAP];
 static size_t s_aq_head = 0, s_aq_cnt = 0;
 
+static gw_ota_progress_record_t s_oq[GW_OTA_QUEUE_CAP];
+static size_t s_oq_head = 0, s_oq_cnt = 0;
+
 static int16_t resolve_parent_node_id_unlocked(uint16_t parent_short)
 {
     if (parent_short == 0x0000U) {
@@ -138,6 +141,7 @@ bool gw_registry_ingest_telemetry(const wsn_telemetry_pkt_t *pkt, uint16_t src_s
                 nd->used = true;
                 nd->node_id = pkt->node_id;
                 nd->parent_node_id = -1;
+                strncpy(nd->fw, WSN_FW_VERSION_STR, sizeof(nd->fw) - 1);
                 first_time = true;
                 break;
             }
@@ -335,6 +339,40 @@ void gw_registry_push_cmd_ack(uint32_t cmd_id, const char *status, const char *d
     xSemaphoreGive(s_mtx);
 }
 
+void gw_registry_push_ota_progress(const gw_ota_progress_record_t *progress)
+{
+    if (!progress) {
+        return;
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (s_oq_cnt == GW_OTA_QUEUE_CAP) {
+        s_oq_head = (s_oq_head + 1U) % GW_OTA_QUEUE_CAP;
+        s_oq_cnt--;
+    }
+    size_t tail = (s_oq_head + s_oq_cnt) % GW_OTA_QUEUE_CAP;
+    s_oq[tail] = *progress;
+    s_oq[tail].state[sizeof(s_oq[tail].state) - 1] = '\0';
+    s_oq[tail].detail[sizeof(s_oq[tail].detail) - 1] = '\0';
+    s_oq_cnt++;
+    xSemaphoreGive(s_mtx);
+}
+
+void gw_registry_set_node_fw(uint8_t node_id, const char *fw)
+{
+    if (!fw) {
+        return;
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    for (size_t i = 0; i < GW_MAX_NODES; i++) {
+        if (s_nodes[i].used && s_nodes[i].node_id == node_id) {
+            strncpy(s_nodes[i].fw, fw, sizeof(s_nodes[i].fw) - 1);
+            s_nodes[i].fw[sizeof(s_nodes[i].fw) - 1] = '\0';
+            break;
+        }
+    }
+    xSemaphoreGive(s_mtx);
+}
+
 void gw_registry_tick_liveness(void)
 {
     int64_t up_ms = esp_timer_get_time() / 1000LL;
@@ -402,12 +440,14 @@ DEFINE_PEEK_POP(readings, gw_reading_record_t, s_rq, GW_READING_QUEUE_CAP, s_rq_
 DEFINE_PEEK_POP(events,   gw_event_record_t,   s_eq, GW_EVENT_QUEUE_CAP,   s_eq_head, s_eq_cnt)
 DEFINE_PEEK_POP(pings,    gw_ping_record_t,    s_pq, GW_PING_QUEUE_CAP,    s_pq_head, s_pq_cnt)
 DEFINE_PEEK_POP(cmd_acks, gw_cmd_ack_record_t, s_aq, GW_CMD_ACK_QUEUE_CAP, s_aq_head, s_aq_cnt)
+DEFINE_PEEK_POP(ota_progress, gw_ota_progress_record_t, s_oq, GW_OTA_QUEUE_CAP, s_oq_head, s_oq_cnt)
 
 bool gw_registry_has_urgent_data(void)
 {
     bool has;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    has = (s_rq_cnt > 0) || (s_eq_cnt > 0) || (s_pq_cnt > 0) || (s_aq_cnt > 0);
+    has = (s_rq_cnt > 0) || (s_eq_cnt > 0) || (s_pq_cnt > 0) || (s_aq_cnt > 0) ||
+          (s_oq_cnt > 0);
     xSemaphoreGive(s_mtx);
     return has;
 }

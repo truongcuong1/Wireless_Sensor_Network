@@ -214,3 +214,48 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DT3, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DT3)
+
+
+class FirmwareImage(Base):
+    """Firmware .bin uploaded by an admin, downloaded by the gateway for OTA."""
+    __tablename__ = "firmware_images"
+    __table_args__ = (_MYSQL_OPTS,)
+
+    id: Mapped[int] = mapped_column(BigPK, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    filename: Mapped[str] = mapped_column(String(128), default="firmware.bin", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    crc32: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    notes: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(64))
+    uploaded_at: Mapped[datetime] = mapped_column(DT3, nullable=False)
+
+
+Index("ix_firmware_version", FirmwareImage.version)
+
+
+class OtaJob(Base):
+    """One OTA update of one node; progress is reported by the gateway."""
+    __tablename__ = "ota_jobs"
+    __table_args__ = (_MYSQL_OPTS,)
+
+    id: Mapped[int] = mapped_column(BigPK, primary_key=True, autoincrement=True)
+    image_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("firmware_images.id", ondelete="RESTRICT"), nullable=False
+    )
+    node_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("nodes.node_id", ondelete="CASCADE"), nullable=False
+    )
+    command_id: Mapped[Optional[int]] = mapped_column(BigPK)
+    state: Mapped[str] = mapped_column(String(16), default="queued", nullable=False)
+    progress_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    detail: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DT3, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DT3, nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DT3)
+
+
+Index("ix_ota_jobs_node_state", OtaJob.node_id, OtaJob.state)
+Index("ix_ota_jobs_state_id", OtaJob.state, OtaJob.id.desc())

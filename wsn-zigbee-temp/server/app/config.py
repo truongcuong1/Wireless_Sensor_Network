@@ -63,6 +63,9 @@ class Settings:
         self.cmd_pending_timeout_s = _int("CMD_PENDING_TIMEOUT_S", 600)  # pending mà gateway không lấy
         self.min_valid_epoch_ms = 1577836800000  # 2020-01-01 UTC
         self.cors_origins = [o.strip() for o in _str("CORS_ORIGINS", "").split(",") if o.strip()]
+        # OTA firmware storage (raw .bin files uploaded from the dashboard)
+        self.firmware_dir = Path(_str("FIRMWARE_DIR", str(BASE_DIR / "data" / "firmware")))
+        self.firmware_max_bytes = _int("FIRMWARE_MAX_BYTES", 1024 * 1024)
 
 
 settings = Settings()

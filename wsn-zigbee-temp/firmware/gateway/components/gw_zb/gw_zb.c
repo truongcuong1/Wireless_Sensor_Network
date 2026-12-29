@@ -47,6 +47,16 @@ typedef struct {
 static ping_tracker_t s_ping = {0};
 static uint16_t s_next_token = 1;
 
+/* OTA callbacks are invoked from the Zigbee task context. */
+static gw_zb_ota_ack_cb_t  s_ota_ack_cb = NULL;
+static gw_zb_ota_pull_cb_t s_ota_pull_cb = NULL;
+
+void gw_zb_register_ota_callbacks(gw_zb_ota_ack_cb_t on_ack, gw_zb_ota_pull_cb_t on_pull)
+{
+    s_ota_ack_cb = on_ack;
+    s_ota_pull_cb = on_pull;
+}
+
 static bool aps_indication_observer(esp_zb_apsde_data_ind_t ind)
 {
     if (ind.status == 0 && ind.lqi > 0) {
@@ -110,6 +120,26 @@ static void send_custom_cmd_unlocked(uint16_t dst_short, uint8_t dst_ep, uint16_
         },
     };
     esp_zb_zcl_custom_cluster_cmd_req(&req);
+}
+
+static esp_err_t send_ota_pkt(uint16_t dst_short, uint16_t cmd_id, const void *pkt, size_t len)
+{
+    if (!s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (len == 0 || len > 64) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
+        return ESP_ERR_TIMEOUT;
+    }
+    uint8_t buf[64];
+    memcpy(buf, pkt, len);
+    wsn_pkt_finalize(buf, len);
+    send_custom_cmd_unlocked(dst_short, WSN_ZB_ENDPOINT, cmd_id,
+                             ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI, buf, len);
+    esp_zb_lock_release();
+    return ESP_OK;
 }
 
 static void ping_send_status_cb(esp_zb_zcl_command_send_status_message_t msg)
@@ -186,6 +216,26 @@ static esp_err_t handle_custom_cluster_msg(const esp_zb_zcl_custom_cluster_comma
                 if (s_ping.done_sem) {
                     xSemaphoreGive(s_ping.done_sem);
                 }
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_PULL:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_pull_pkt_t))) {
+            wsn_ota_pull_pkt_t pull;
+            memcpy(&pull, buf, sizeof(pull));
+            if (s_ota_pull_cb) {
+                s_ota_pull_cb(&pull, src_short);
+            }
+        }
+        break;
+
+    case WSN_CMD_OTA_ACK:
+        if (wsn_pkt_validate(buf, len, sizeof(wsn_ota_ack_pkt_t))) {
+            wsn_ota_ack_pkt_t ack;
+            memcpy(&ack, buf, sizeof(ack));
+            if (s_ota_ack_cb) {
+                s_ota_ack_cb(&ack, src_short);
             }
         }
         break;
@@ -413,6 +463,30 @@ esp_err_t gw_zb_send_identify(uint16_t dst_short, const wsn_identify_pkt_t *id_p
                              ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV, id_pkt, sizeof(*id_pkt));
     esp_zb_lock_release();
     return ESP_OK;
+}
+
+esp_err_t gw_zb_send_ota_start(uint16_t dst_short, const wsn_ota_start_pkt_t *pkt)
+{
+    return pkt ? send_ota_pkt(dst_short, WSN_CMD_OTA_START, pkt, sizeof(*pkt))
+               : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t gw_zb_send_ota_data(uint16_t dst_short, const wsn_ota_data_pkt_t *pkt)
+{
+    return pkt ? send_ota_pkt(dst_short, WSN_CMD_OTA_DATA, pkt, sizeof(*pkt))
+               : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t gw_zb_send_ota_end(uint16_t dst_short, const wsn_ota_end_pkt_t *pkt)
+{
+    return pkt ? send_ota_pkt(dst_short, WSN_CMD_OTA_END, pkt, sizeof(*pkt))
+               : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t gw_zb_send_ota_abort(uint16_t dst_short, const wsn_ota_abort_pkt_t *pkt)
+{
+    return pkt ? send_ota_pkt(dst_short, WSN_CMD_OTA_ABORT, pkt, sizeof(*pkt))
+               : ESP_ERR_INVALID_ARG;
 }
 
 esp_err_t gw_zb_set_permit_join(bool target_only_relay, uint16_t relay_short, uint8_t duration_s)

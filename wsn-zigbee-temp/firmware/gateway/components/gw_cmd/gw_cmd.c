@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
+#include "gw_ota.h"
 #include "gw_registry.h"
 #include "gw_zb.h"
 #include "wsn_proto.h"
@@ -66,6 +67,49 @@ static void handle_one_command(const cJSON *item)
     uint16_t dst_short = 0;
     if (node_id == 0 || !gw_registry_find_short_by_node_id(node_id, &dst_short, NULL)) {
         gw_registry_push_cmd_ack(cmd_id, "fail", "node_id not yet registered on gateway");
+        return;
+    }
+
+    if (strcmp(type, "ota") == 0) {
+        uint32_t job_id = 0, image_id = 0, size = 0, crc32 = 0;
+        const char *version = "unknown";
+        if (cJSON_IsObject(j_params)) {
+            const cJSON *jj = cJSON_GetObjectItemCaseSensitive(j_params, "job_id");
+            const cJSON *ji = cJSON_GetObjectItemCaseSensitive(j_params, "image_id");
+            const cJSON *jv = cJSON_GetObjectItemCaseSensitive(j_params, "version");
+            const cJSON *js = cJSON_GetObjectItemCaseSensitive(j_params, "size");
+            const cJSON *jc = cJSON_GetObjectItemCaseSensitive(j_params, "crc32");
+            if (cJSON_IsNumber(jj)) job_id = (uint32_t)jj->valuedouble;
+            if (cJSON_IsNumber(ji)) image_id = (uint32_t)ji->valuedouble;
+            if (cJSON_IsString(jv) && jv->valuestring) version = jv->valuestring;
+            if (cJSON_IsNumber(js)) size = (uint32_t)js->valuedouble;
+            if (cJSON_IsNumber(jc)) crc32 = (uint32_t)jc->valuedouble;
+        }
+        esp_err_t err = gw_ota_start_job(cmd_id, job_id, image_id, node_id, version, size, crc32);
+        if (err != ESP_OK) {
+            gw_registry_push_cmd_ack(cmd_id, "fail", "cannot start OTA job");
+            return;
+        }
+        ESP_LOGI(TAG, "OTA job %lu queued for node %u (image %lu, %lu bytes)",
+                 (unsigned long)job_id, node_id, (unsigned long)image_id,
+                 (unsigned long)size);
+        return;
+    }
+
+    if (strcmp(type, "ota_abort") == 0) {
+        uint32_t job_id = 0;
+        if (cJSON_IsObject(j_params)) {
+            const cJSON *jj = cJSON_GetObjectItemCaseSensitive(j_params, "job_id");
+            if (cJSON_IsNumber(jj)) {
+                job_id = (uint32_t)jj->valuedouble;
+            }
+        }
+        esp_err_t err = gw_ota_abort_job(job_id);
+        if (err == ESP_OK) {
+            gw_registry_push_cmd_ack(cmd_id, "ok", "aborting OTA job");
+        } else {
+            gw_registry_push_cmd_ack(cmd_id, "fail", "OTA job not running");
+        }
         return;
     }
 

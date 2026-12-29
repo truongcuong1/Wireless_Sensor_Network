@@ -43,6 +43,22 @@ esp_err_t gw_zb_set_permit_join(bool target_only_relay, uint16_t relay_short, ui
  */
 void gw_zb_factory_reset(void);
 
+/* ------------------------------------------------------------------ */
+/* OTA transport (custom cluster WSN_ZB_CLUSTER_ID)                    */
+/* ------------------------------------------------------------------ */
+
+/** ACK sent by a node for START/DATA/END/ABORT (called from Zigbee task). */
+typedef void (*gw_zb_ota_ack_cb_t)(const wsn_ota_ack_pkt_t *ack, uint16_t src_short);
+/** Node asks for the next window of chunks (called from Zigbee task). */
+typedef void (*gw_zb_ota_pull_cb_t)(const wsn_ota_pull_pkt_t *pull, uint16_t src_short);
+
+void gw_zb_register_ota_callbacks(gw_zb_ota_ack_cb_t on_ack, gw_zb_ota_pull_cb_t on_pull);
+
+esp_err_t gw_zb_send_ota_start(uint16_t dst_short, const wsn_ota_start_pkt_t *pkt);
+esp_err_t gw_zb_send_ota_data(uint16_t dst_short, const wsn_ota_data_pkt_t *pkt);
+esp_err_t gw_zb_send_ota_end(uint16_t dst_short, const wsn_ota_end_pkt_t *pkt);
+esp_err_t gw_zb_send_ota_abort(uint16_t dst_short, const wsn_ota_abort_pkt_t *pkt);
+
 #ifdef __cplusplus
 }
 #endif

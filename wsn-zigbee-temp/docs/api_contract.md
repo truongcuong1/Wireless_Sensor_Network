@@ -124,3 +124,21 @@ Cảnh báo (server tính, ngoài cờ của node)
 
 ## 4. Cơ sở dữ liệu MySQL (tối thiểu)
 `gateways`, `nodes`, `readings` (UNIQUE `node_id,boot_id,seq`; index `node_id, id DESC` và `node_id, gw_rx_at`), `alerts`, `events`, `pings`, `commands`, `thresholds`, `users`. `server/sql/schema.sql` phải khớp models SQLAlchemy.
+
+## OTA (cập nhật firmware từ xa)
+
+| Method | Path | Mô tả |
+|---|---|---|
+| POST | `/api/v1/firmware?version=1.1.0&filename=node.bin&notes=` | (admin) upload **raw body** (không multipart), 1 KiB..1 MiB; server tính CRC32 + SHA-256, lưu `data/firmware/{id}.bin`, trả `{id, version, size_bytes, crc32, sha256}` |
+| GET | `/api/v1/firmware` | danh sách image đã upload (mới → cũ) |
+| GET | `/api/v1/firmware/{id}/download` | (gateway key) tải image; header `X-Firmware-Version`, `X-Firmware-Crc32` |
+| POST | `/api/v1/ota/jobs` (admin) | body `{node_id, image_id}` → tạo `OtaJob` (state `queued`) + command type `ota`; trả job (`id`, `state`, `percent`, `version`, `command`) |
+| GET | `/api/v1/ota/jobs?limit=` | danh sách job + tiến độ `%` |
+| GET | `/api/v1/ota/jobs/{id}` | chi tiết 1 job |
+| POST | `/api/v1/ota/jobs/{id}/abort` (admin) | huỷ job đang chạy; 409 nếu đã kết thúc; enqueue command `ota_abort` |
+
+Luồng: `upload → POST /ota/jobs → gateway sync nhận command "ota" → gateway GET /firmware/{id}/download (X-Gateway-Key) → lưu staging → OTA_START tới node → node PULL từng cửa sổ 24 chunk × 32 B → OTA_END + CRC32 → node ACK success rồi reboot vào slot mới → sau reboot node join + telemetry đầu tiên thì `esp_ota_mark_app_valid_cancel_rollback()`; nếu quá 120 s chưa xác nhận thì bootloader rollback → gateway gửi `ota_progress` trong `/gateway/sync` → server cập nhật `ota_jobs` + `nodes.fw`.
+
+- Lệnh OTA **không bị timeout** bởi `cmd_timeout_s` (command_queue bỏ qua type `ota` khi job chưa kết thúc).
+- Trạng thái job: `queued → downloading → pushing → success | failed | aborted`.
+- Sự kiện WS: `ota` (kèm `job_id, state, progress_bytes, total_bytes`).
